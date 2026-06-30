@@ -1,0 +1,193 @@
+// Reels Playlist - Prisma schema
+// Run `npm run prisma:generate` after editing, and `npm run prisma:migrate` to apply.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// Auth (Better Auth) — table shapes follow Better Auth's expected schema.
+// https://www.better-auth.com/docs/concepts/database
+// ─────────────────────────────────────────────────────────────────────────
+
+model User {
+  id            String   @id @default(cuid())
+  name          String
+  email         String   @unique
+  emailVerified Boolean  @default(false)
+  image         String?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  sessions          Session[]
+  accounts          Account[]
+  socialConnections SocialConnection[]
+  playlists         Playlist[]
+
+  @@map("user")
+}
+
+model Session {
+  id        String   @id @default(cuid())
+  expiresAt DateTime
+  token     String   @unique
+  ipAddress String?
+  userAgent String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("session")
+}
+
+// OAuth / credential accounts used for sign-in (Google, email+password).
+// Distinct from `SocialConnection`, which represents a creator's
+// connected Instagram/YouTube account used for content tracking.
+model Account {
+  id                    String    @id @default(cuid())
+  accountId             String
+  providerId            String
+  userId                String
+  user                  User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  accessToken           String?
+  refreshToken          String?
+  idToken               String?
+  accessTokenExpiresAt  DateTime?
+  refreshTokenExpiresAt DateTime?
+  scope                 String?
+  password              String?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  @@map("account")
+}
+
+model Verification {
+  id         String   @id @default(cuid())
+  identifier String
+  value      String
+  expiresAt  DateTime
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@map("verification")
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// Product domain
+// ─────────────────────────────────────────────────────────────────────────
+
+enum Platform {
+  YOUTUBE
+  INSTAGRAM
+}
+
+enum SortMode {
+  DATE_DESC
+  DATE_ASC
+  MANUAL
+}
+
+enum VideoSource {
+  MANUAL // user pasted the link themselves
+  AUTO // discovered by the tag-scan worker and auto-added
+}
+
+enum ConnectionStatus {
+  ACTIVE
+  EXPIRED
+  REVOKED
+}
+
+enum ScanStatus {
+  PENDING
+  RUNNING
+  SUCCESS
+  FAILED
+}
+
+// A creator's linked Instagram / YouTube account, used to pull videos
+// for tag-based auto-upload scanning. Independent from how the user
+// authenticates into the app (see Account above).
+model SocialConnection {
+  id                String            @id @default(cuid())
+  userId            String
+  user              User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  platform          Platform
+  externalAccountId String // YouTube channel ID or Instagram user ID
+  username          String?
+  displayName       String?
+  avatarUrl         String?
+  accessToken       String // encrypted at rest, see lib/crypto.ts
+  refreshToken      String?
+  tokenExpiresAt    DateTime?
+  scopes            String?
+  status            ConnectionStatus  @default(ACTIVE)
+  createdAt         DateTime          @default(now())
+  updatedAt         DateTime          @updatedAt
+
+  @@unique([userId, platform, externalAccountId])
+  @@index([userId])
+}
+
+model Playlist {
+  id                String   @id @default(cuid())
+  userId            String
+  user              User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name              String
+  description       String?
+  trackingTag       String? // unique hashtag/keyword used to auto-detect new videos
+  autoUploadEnabled Boolean  @default(false)
+  sortMode          SortMode @default(DATE_DESC)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  videos       Video[]
+  tagScanJobs  TagScanJob[]
+
+  @@unique([userId, trackingTag])
+  @@index([userId])
+}
+
+model Video {
+  id           String      @id @default(cuid())
+  playlistId   String
+  playlist     Playlist    @relation(fields: [playlistId], references: [id], onDelete: Cascade)
+  title        String
+  description  String?
+  platform     Platform
+  url          String
+  externalId   String? // platform-native video/reel ID, used for de-duplication
+  thumbnailUrl String?
+  publishedAt  DateTime? // upload date on the source platform
+  position     Int         @default(0) // used when playlist.sortMode = MANUAL
+  source       VideoSource @default(MANUAL)
+  aiGenerated  Boolean     @default(false)
+  createdAt    DateTime    @default(now())
+  updatedAt    DateTime    @updatedAt
+
+  @@unique([playlistId, externalId])
+  @@index([playlistId])
+}
+
+// History of background scans that look for new tagged videos for a
+// playlist with auto-upload enabled.
+model TagScanJob {
+  id          String     @id @default(cuid())
+  playlistId  String
+  playlist    Playlist   @relation(fields: [playlistId], references: [id], onDelete: Cascade)
+  status      ScanStatus @default(PENDING)
+  videosFound Int        @default(0)
+  error       String?
+  startedAt   DateTime   @default(now())
+  finishedAt  DateTime?
+
+  @@index([playlistId])
+}
